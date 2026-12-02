@@ -1,0 +1,119 @@
+# WXREAD_CURL_BASH 自动续期
+
+给这个 fork 加一个定时任务：**每 7 天自动刷新 `WXREAD_CURL_BASH`**，
+登录态彻底失效时主动推送提醒，提醒你重新抓包。
+
+`main.py`、`push.py`、`config.py`、`.github/workflows/deploy.yml` **一行都不用改**。
+
+---
+
+## 为什么能全自动
+
+看源码可以确认两件事：
+
+1. `config.py` 的 `convert()` 只从 curl 里正则提取 **headers 和 cookie**，请求体用的是
+   `config.py` 里写死的 `data` 模板，curl 里的 body 根本不参与。
+2. `main.py` 每次请求都自己重算 `ts` / `sg` / `s`，并且启动时会 POST
+   `/web/login/renewal` 拿新的 `wr_skey`。
+
+所以"更新这个变量"= **只把 curl 里的 cookie 换成新的 `wr_skey`**，签名、body、headers 全都不动。
+不需要跑浏览器，也不怕官网改签名算法。
+
+```
+旧 curl --解析--> cookies --renewal--> 新 wr_skey --回填--> 新 curl --写回--> Secret
+```
+
+---
+
+## 文件说明
+
+| 路径 | 作用 |
+| --- | --- |
+| `tools/refresh_curl.py` | CI 里跑：解析 → 续期 → 真发一次 read 校验 → 重新拼 curl |
+| `tools/capture_curl.py` | 本地跑：登录态死掉后，用浏览器重新抓包 |
+| `.github/workflows/refresh-curl.yml` | 每天跑一次，满 7 天才真正执行 |
+
+原来的 `deploy.yml` 照常读 `secrets.WXREAD_CURL_BASH`，无需改动。
+
+---
+
+## 一次性配置
+
+### 1. 加一个 PAT
+
+`gh secret set` 需要仓库管理员权限，`GITHUB_TOKEN` 没有，所以必须给一个 PAT。
+
+Settings → Developer settings → **Personal access tokens (fine-grained)**，只授权这一个仓库：
+
+| 权限 | 级别 |
+| --- | --- |
+| Secrets | Read and write |
+| Variables | Read and write |
+| Metadata | Read |
+
+（classic PAT 勾 `repo` 即可。）
+
+存成 secret：**`GH_PAT`**。
+
+### 2. 确认 workflow 已启用
+
+Actions 页面如果有 "I understand my workflows, go ahead and enable them" 的提示，
+要点一次。不点的话定时任务永远不会跑。
+
+### 3. 手动跑一次验证
+
+Actions → `refresh-wxread-curl` → Run workflow（默认勾了 force，跳过 7 天门控）。
+日志里应该看到：
+
+```
+[refresh] 当前 wr_vid=已获取  wr_skey=ab***
+[refresh] 续期成功，新 wr_skey=cd***
+[refresh] 校验结果：succ=1, synckey=564589834
+[refresh] 已写出 new_curl.bash（xxx 字节）
+WXREAD_CURL_BASH 已更新
+```
+
+---
+
+## 登录态彻底失效怎么办
+
+workflow 失败时会走 `push.py` 推一条提醒（复用你已有的 `PUSH_METHOD`）。这时本地重抓：
+
+```bash
+pip install playwright requests
+python tools/capture_curl.py
+```
+
+脚本会拉起 Chrome：没登录就微信扫码，然后自动搜索《三体》→ 打开 → 点下一页 →
+截获 `/web/book/read`，把 curl 打到控制台并写入 `wxread_curl.bash`。
+整段复制，粘贴回 `WXREAD_CURL_BASH` 即可。
+
+`.userdata/` 是浏览器用户目录，留着可以复用登录态，下次不用再扫码（已在 `.gitignore` 里）。
+
+---
+
+## 隐私相关
+
+这个仓库是**公开**的，所以：
+
+- **cookie 全程不落盘到 git**。curl 里是完整的账号凭证，只能存在 Secret 里。
+  `wxread_curl.bash`、`new_curl.bash`、`.userdata/` 都已加入 `.gitignore`。
+- **日志脱敏**。公开仓库的 Actions 日志是公开的，`refresh_curl.py` 只打印 `wr_skey` 的前 2 位
+  （和 `main.py` 的做法一致），`wr_vid` 只输出"已获取/缺失"，不会泄露账号标识。
+- **提交邮箱用 noreply**。避免把真实邮箱写进公开的 commit 历史。
+  建议在 GitHub Settings → Emails 里勾上 *Keep my email addresses private* 和
+  *Block command line pushes that expose my email*。
+- **PAT 不进仓库**。`GH_PAT` 只存在于 Secrets，workflow 里通过 `${{ secrets.GH_PAT }}` 引用，
+  GitHub 会在日志里自动打码。
+
+---
+
+## 几个坑
+
+- **7 天不是 `cron: 0 3 */7 * *`**。那个表达式在月末会跳日子，所以这里用每天跑 + 读
+  `WXREAD_REFRESH_AT` 变量判断是否满 7 天。
+- **secret 读不回明文**。CI 里能用 `secrets.X`，但没有任何接口能读出明文，所以"上次刷新时间"
+  只能存在 **Variables** 里（`WXREAD_REFRESH_AT`）。
+- **免费 runner 连续 60 天无提交会停掉定时任务**。这个仓库本来每天有阅读任务在跑，
+  一般不会触发；如果阅读任务也挂了，记得回来看一眼。
+- 校验步骤会真发一次 read 请求，相当于多读 30 秒，不影响阅读时长统计。

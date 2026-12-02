@@ -1,0 +1,113 @@
+name: refresh-wxread-curl
+
+on:
+  schedule:
+    - cron: "30 2 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "忽略 7 天门控，立即刷新"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: refresh-wxread-curl
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.10"
+
+      - name: 安装依赖
+        run: pip install --quiet requests
+
+      - name: 判断是否已满 7 天
+        id: gate
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -e
+          if [ "${{ inputs.force }}" = "true" ]; then
+            echo "手动触发，跳过节流"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          LAST=$(gh variable get WXREAD_REFRESH_AT 2>/dev/null || echo "")
+          if [ -z "$LAST" ]; then
+            echo "没有上次刷新记录，本次执行"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          DIFF=$(( ( $(date +%s) - $(date -d "$LAST" +%s) ) / 86400 ))
+          echo "上次刷新：$LAST（$DIFF 天前）"
+          if [ "$DIFF" -ge 7 ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 续期 curl
+        id: refresh
+        if: steps.gate.outputs.run == 'true'
+        env:
+          WXREAD_CURL_BASH: ${{ secrets.WXREAD_CURL_BASH }}
+        run: |
+          set +e
+          python tools/refresh_curl.py --out new_curl.bash
+          CODE=$?
+          set -e
+          echo "exit_code=$CODE" >> "$GITHUB_OUTPUT"
+          exit $CODE
+
+      - name: 写回 Secret
+        if: steps.gate.outputs.run == 'true' && steps.refresh.outputs.exit_code == '0'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          gh secret set WXREAD_CURL_BASH < new_curl.bash
+          gh variable set WXREAD_REFRESH_AT --body "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "WXREAD_CURL_BASH 已更新"
+
+      - name: 清理临时文件
+        if: always()
+        run: rm -f new_curl.bash
+
+      - name: 失败通知
+        if: failure()
+        env:
+          PUSH_METHOD: ${{ secrets.PUSH_METHOD }}
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          WXPUSHER_SPT: ${{ secrets.WXPUSHER_SPT }}
+          SERVERCHAN_SPT: ${{ secrets.SERVERCHAN_SPT }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python - <<'PY'
+          import os, sys
+          method = os.getenv("PUSH_METHOD") or ""
+          if not method:
+              print("未配置 PUSH_METHOD，跳过通知")
+              sys.exit(0)
+          sys.path.insert(0, ".")
+          try:
+              from push import push
+              push(
+                  "微信读书 curl 续期失败，登录态可能已失效。\n"
+                  "请本地重新抓一次 read 接口，更新 WXREAD_CURL_BASH。",
+                  method,
+                  is_success=False,
+              )
+          except Exception as exc:
+              print(f"通知发送失败：{exc}")
+          PY

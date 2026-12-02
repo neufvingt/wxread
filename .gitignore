@@ -10,3 +10,7 @@ logs/
 .env
 .env.local
 .env.*.local
+# 本地抓包产物（含完整账号 cookie，绝不能提交）
+.userdata/
+wxread_curl.bash
+new_curl.bash
