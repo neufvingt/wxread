@@ -108,6 +108,19 @@ python tools/capture_curl.py
 
 ---
 
+## 阅读任务的定时会被 GitHub 静默停掉
+
+`wxread`（`deploy.yml`）的 schedule 在 2026-10-08 之后连续 56 天没触发，`workflow` 状态却是
+`active`、cron 也在，属于 GitHub 侧对 fork 定时任务的静默停用，不会通知。
+
+所以 `refresh-curl.yml` 里加了一层看门狗：每天检查一次 `deploy.yml` 最近一次 completed run 的时间，
+**超过 48 小时就自动补跑一次**；只有补跑也失败时才推送提醒。
+
+补跑用的是 `gh workflow run deploy.yml`，需要 `GH_PAT` 带 **Actions: Read and write** 权限。
+没给这个权限也不影响看门狗检测，只是补跑会失败并转为推送提醒。
+
+---
+
 ## 几个坑
 
 - **7 天不是 `cron: 0 3 */7 * *`**。那个表达式在月末会跳日子，所以这里用每天跑 + 读
@@ -117,3 +130,6 @@ python tools/capture_curl.py
 - **免费 runner 连续 60 天无提交会停掉定时任务**。这个仓库本来每天有阅读任务在跑，
   一般不会触发；如果阅读任务也挂了，记得回来看一眼。
 - 校验步骤会真发一次 read 请求，相当于多读 30 秒，不影响阅读时长统计。
+- **`read` 会间歇性只返回 `{"succ": 1}`，没有 `synckey`**。这不代表 cookie 失效——
+  `main.py` 遇到这种情况会用 `fix_no_synckey()` 自己修，所以校验只要 `succ == 1` 就算通过，
+  不要用 `synckey` 作为判断依据。
