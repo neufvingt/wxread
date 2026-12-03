@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: read
+  actions: write
 
 concurrency:
   group: refresh-wxread-curl
@@ -31,6 +32,37 @@ jobs:
 
       - name: 安装依赖
         run: pip install --quiet requests
+
+      # 主任务 wxread（deploy.yml）的定时任务会被 GitHub 静默停用，
+      # 这里每天检查一次，超过 48 小时没跑就自动补一次。
+      - name: 检查阅读任务是否在跑
+        id: watchdog
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          LAST=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow=deploy.yml \
+                   --status=completed --limit 1 --json createdAt \
+                   --jq '.[0].createdAt // ""')
+          RC=$?
+          set -e
+          if [ "$RC" != "0" ]; then
+            echo "查询阅读任务记录失败，本次跳过停摆检测"
+            echo "stale=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$LAST" ]; then
+            echo "找不到任何阅读任务记录，按停摆处理"
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          HOURS=$(( ( $(date +%s) - $(date -d "$LAST" +%s) ) / 3600 ))
+          echo "最近一次阅读任务：$LAST（$HOURS 小时前）"
+          if [ "$HOURS" -ge 48 ]; then
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "stale=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: 判断是否已满 7 天
         id: gate
@@ -83,9 +115,26 @@ jobs:
         if: always()
         run: rm -f new_curl.bash
 
-      - name: 失败通知
-        if: failure()
+      - name: 阅读任务停摆则补跑
+        id: rescue
+        if: steps.watchdog.outputs.stale == 'true'
         env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set +e
+          gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY"
+          if [ "$?" = "0" ]; then
+            echo "已重新触发阅读任务"
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "触发失败：GH_PAT 可能缺少 Actions 权限"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 通知
+        if: failure() || (steps.watchdog.outputs.stale == 'true' && steps.rescue.outputs.ok != 'true')
+        env:
+          STALE: ${{ steps.watchdog.outputs.stale }}
           PUSH_METHOD: ${{ secrets.PUSH_METHOD }}
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
           WXPUSHER_SPT: ${{ secrets.WXPUSHER_SPT }}
@@ -99,15 +148,21 @@ jobs:
           if not method:
               print("未配置 PUSH_METHOD，跳过通知")
               sys.exit(0)
+          if os.getenv("STALE") == "true":
+              msg = (
+                  "微信读书阅读任务已超过 48 小时没有自动运行。\n"
+                  "自动补跑也没成功，可能是 GitHub 把定时任务停掉了，"
+                  "去 Actions 页面点一次 Enable workflow。"
+              )
+          else:
+              msg = (
+                  "微信读书 curl 续期失败，登录态可能已失效。\n"
+                  "请本地重新抓一次 read 请求，更新 WXREAD_CURL_BASH。"
+              )
           sys.path.insert(0, ".")
           try:
               from push import push
-              push(
-                  "微信读书 curl 续期失败，登录态可能已失效。\n"
-                  "请本地重新抓一次 read 接口，更新 WXREAD_CURL_BASH。",
-                  method,
-                  is_success=False,
-              )
+              push(msg, method, is_success=False)
           except Exception as exc:
               print(f"通知发送失败：{exc}")
           PY
