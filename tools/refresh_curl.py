@@ -185,8 +185,12 @@ def verify(headers: Dict[str, str], cookies: Dict[str, str], body_raw: Optional[
     except ValueError:
         return False, f"read 校验返回非 JSON，HTTP {r.status_code}"
 
-    if res.get("succ") == 1 and "synckey" in res:
-        return True, f"succ=1, synckey={res['synckey']}"
+    if res.get("succ") == 1:
+        # succ=1 就代表 cookie 有效。synckey 是间歇性缺失的，main.py 自己会用
+        # fix_no_synckey() 修复，不能因为缺 synckey 就判定这份 cookie 不可用。
+        if "synckey" in res:
+            return True, f"succ=1, synckey={res['synckey']}"
+        return True, "succ=1，本次未返回 synckey（登录态有效，运行时会自动修复）"
     err = res.get("errCode")
     if err in (-2012, -2013) or res.get("succ") in (-2012, -2013):
         return False, f"登录态失效 errCode={err}"
