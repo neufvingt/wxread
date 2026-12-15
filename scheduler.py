@@ -1,10 +1,18 @@
 import os
 import sys
+import time
+import random
 import logging
 import subprocess
-from datetime import datetime
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
+
+# 每天实际开始阅读的时间窗口（容器时区，compose 里为 Asia/Shanghai）
+# cron 负责在窗口开始前把任务拉起来，真正的启动时刻由 wait_until_random_start() 随机决定
+START_WINDOW_BEGIN = (5, 30)
+START_WINDOW_END = (6, 0)
 
 # 配置日志输出到标准输出
 logging.basicConfig(
@@ -13,7 +21,28 @@ logging.basicConfig(
     handlers=[logging.StreamHandler(sys.stdout)]
 )
 
+
+def wait_until_random_start():
+    """在 05:30~06:00 之间随机挑一个时刻再开始，避免每天固定同一秒启动。
+
+    如果拉起时已经过了窗口（比如容器重启导致补跑），则立即开始，不再等待。
+    """
+    tz = ZoneInfo(os.getenv("TZ", "Asia/Shanghai"))
+    now = datetime.now(tz)
+    begin = now.replace(hour=START_WINDOW_BEGIN[0], minute=START_WINDOW_BEGIN[1], second=0, microsecond=0)
+    end = now.replace(hour=START_WINDOW_END[0], minute=START_WINDOW_END[1], second=0, microsecond=0)
+    span = int((end - begin).total_seconds())
+    target = begin + timedelta(seconds=random.randint(0, span - 1))
+    delay = (target - now).total_seconds()
+    if delay > 0:
+        logging.info(f"随机等待 {int(delay)} 秒，将于 {target:%H:%M:%S} 开始阅读")
+        time.sleep(delay)
+    else:
+        logging.info("已过随机启动窗口，立即开始阅读")
+
+
 def run_job():
+    wait_until_random_start()
     logging.info("开始执行定时阅读任务...")
     try:
         # 以子进程运行 main.py，以保持运行环境的独立和纯净
