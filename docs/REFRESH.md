@@ -105,6 +105,8 @@ python tools/capture_curl.py
   *Block command line pushes that expose my email*。
 - **PAT 不进仓库**。`GH_PAT` 只存在于 Secrets，workflow 里通过 `${{ secrets.GH_PAT }}` 引用，
   GitHub 会在日志里自动打码。
+- **阿里云脚本不含任何凭证**。`aliyun/*.sh` 只从容器环境变量和 compose 读取，代码里没有
+  cookie / token；含 cookie 的 `docker-compose.yml` 不入库、文件权限 600。
 
 ---
 
@@ -133,3 +135,36 @@ python tools/capture_curl.py
 - **`read` 会间歇性只返回 `{"succ": 1}`，没有 `synckey`**。这不代表 cookie 失效——
   `main.py` 遇到这种情况会用 `fix_no_synckey()` 自己修，所以校验只要 `succ == 1` 就算通过，
   不要用 `synckey` 作为判断依据。
+
+---
+
+## 阿里云部署（当前主力）
+
+GitHub Actions 的 schedule 会被静默停用（见上），所以日常运行放在一台阿里云 VPS 的 docker
+容器里，GitHub 只留代码和手动触发的余地。
+
+| 路径 | 作用 |
+| --- | --- |
+| `aliyun/refresh-curl.sh` | 每天 03:30：从容器环境变量取当前 curl → `tools/refresh_curl.py` 续期 → 写回 `docker-compose.yml` → 重建容器 |
+| `aliyun/watchdog.sh` | 每天 08:30 / 10:30：检查当天有没有跑过阅读任务，没跑就补跑并推送 |
+
+宿主机 crontab：
+
+```
+30 3 * * *  /opt/wxread/refresh-curl.sh >/dev/null 2>&1
+30 8 * * *  /opt/wxread/watchdog.sh >/dev/null 2>&1
+30 10 * * * /opt/wxread/watchdog.sh >/dev/null 2>&1
+```
+
+和 GitHub 版的区别：curl 存在 `docker-compose.yml`（权限 600，不入库），脚本用
+`docker inspect wxread` 读容器环境变量，写回后 `docker compose up -d --force-recreate`。
+
+踩过的坑：
+
+- **`docker compose up -d --build` 不会构建**。compose 里只有 `image: wxread:local` 没有 `build:`
+  段，`--build` 是空操作，容器跑的还是旧镜像。要手动 `docker build -t wxread:local .` 再
+  `docker compose up -d --force-recreate`。
+- **`docker exec -d` 的输出不会进 `docker logs`**。补跑要把 stdout 重定向到容器 PID 1：
+  `docker exec -d wxread sh -c 'python main.py >> /proc/1/fd/1 2>&1'`，否则看门狗下一轮认不到，
+  会重复补跑。
+- 补跑是安全的：`main.py` 配了 `DAILY_TARGET_MINUTES` + `WEREAD_API_KEY`，今日已达标会直接跳过。
