@@ -15,7 +15,8 @@ COPY main.py push.py config.py log_utils.py scheduler.py readdata.py ./
 # 安装 Python 依赖
 RUN python -m pip install --no-cache-dir \
     'requests>=2.32.3' \
-    'urllib3>=2.2.3'
+    'urllib3>=2.2.3' \
+    'apscheduler>=3.10.4'
 
 # 启动命令
 CMD ["python", "scheduler.py"]
