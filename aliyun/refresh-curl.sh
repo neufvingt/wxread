@@ -8,6 +8,7 @@ DIR=/opt/wxread
 CONTAINER=wxread
 COMPOSE=docker-compose.yml
 LOG=/var/log/wxread-refresh.log
+STATE=/opt/wxread/state/cookie.json
 
 cd "$DIR" || exit 1
 
@@ -35,7 +36,7 @@ TMP=$(mktemp)
 trap 'rm -f "$TMP"' EXIT
 
 # 2. 续期：内部会拿新 cookie 真发一次 read，校验 succ=1 才输出
-WXREAD_CURL_BASH="$CURL" python3 "$DIR/tools/refresh_curl.py" --out "$TMP" >> "$LOG" 2>&1
+WXREAD_CURL_BASH="$CURL" python3 "$DIR/tools/refresh_curl.py" --out "$TMP" --state "$STATE" >> "$LOG" 2>&1
 RC=$?
 
 if [ "$RC" -ne 0 ]; then

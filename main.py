@@ -1,4 +1,5 @@
 # main.py 主逻辑：包括字段拼接、模拟请求
+import os
 import json
 import time
 import random
@@ -44,6 +45,19 @@ SECONDS_PER_ROUND = 30
 CHECK_EVERY = 5
 MAX_ROUNDS = 240
 READ_FAIL_LIMIT = 3
+
+# 最新 cookie 写回文件（宿主机挂载 /app/state），供续期脚本读取
+COOKIE_STATE_FILE = os.getenv("COOKIE_STATE_FILE", "/app/state/cookie.json")
+
+
+def save_cookie_state():
+    """把当前 cookies 写到挂载文件，写失败不影响阅读"""
+    try:
+        os.makedirs(os.path.dirname(COOKIE_STATE_FILE), exist_ok=True)
+        with open(COOKIE_STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(cookies, f, ensure_ascii=False)
+    except Exception as exc:
+        logging.debug("保存 cookie 状态失败: %s", exc)
 
 
 def encode_data(data):
@@ -106,6 +120,7 @@ def refresh_cookie(strict=True):
     new_skey = get_wr_skey()
     if new_skey:
         cookies['wr_skey'] = new_skey
+        save_cookie_state()
         logging.info(f"密钥刷新成功，新密钥：{new_skey[:2]}***")
         logging.info("重新本次阅读。")
         return True
@@ -330,6 +345,8 @@ def main():
             message += "\n今日仍未达标，可再次运行继续补足。"
     else:
         message = f"微信读书自动阅读完成。\n阅读时长：{done_rounds * 0.5:.1f} 分钟。"
+
+    save_cookie_state()
 
     if PUSH_METHOD not in (None, ''):
         logging.info("开始推送...")

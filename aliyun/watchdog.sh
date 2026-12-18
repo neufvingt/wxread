@@ -24,11 +24,12 @@ if ! docker ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
     sleep 10
 fi
 
-# 2) 今天是否已经跑过（scheduler 的 "开始执行定时阅读任务" 或 main.py 的 "刷新 cookie"）
+# 2) 今天是否成功跑完（scheduler 的 "定时阅读任务执行成功" 或 main.py 的 "阅读脚本已完成"）
+#    注意：只看"是否启动"会把失败当成功（2026-12-18 就是这样漏掉的）
 SINCE=$(date -d 'today 00:00' +%s)
-STARTED=$(docker logs --since "$SINCE" "$CONTAINER" 2>&1 | grep -cE '开始执行定时阅读任务|刷新 cookie' || true)
-if [ "${STARTED:-0}" -gt 0 ]; then
-    log "今日阅读任务已执行，正常"
+LOGS=$(docker logs --since "$SINCE" "$CONTAINER" 2>&1)
+if echo "$LOGS" | grep -qE '定时阅读任务执行成功|阅读脚本已完成'; then
+    log "今日阅读任务已成功完成，正常"
     exit 0
 fi
 
@@ -62,7 +63,7 @@ sys.exit(1)
 fi
 
 # 5) 补跑：输出重定向到容器 PID 1 的 stdout，这样 docker logs 能看到，后续判断才认得到
-log "今日尚未执行阅读任务，触发补跑"
+log "今日尚未成功完成阅读任务，触发补跑"
 echo "$TODAY" > "$MARK"
 docker exec -d "$CONTAINER" sh -c 'python main.py >> /proc/1/fd/1 2>&1'
 docker exec "$CONTAINER" python -c '

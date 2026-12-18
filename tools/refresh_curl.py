@@ -29,6 +29,7 @@ import random
 import re
 import sys
 import time
+from pathlib import Path
 from typing import Dict, Optional, Tuple
 
 import requests
@@ -205,6 +206,7 @@ def main() -> int:
     ap.add_argument("--out", default="wxread_curl.bash", help="新 curl 输出路径")
     ap.add_argument("--no-verify", action="store_true", help="跳过 read 接口校验")
     ap.add_argument("--print-only", action="store_true", help="只打印不写文件")
+    ap.add_argument("--state", default="", help="main.py 写回的最新 cookie 状态文件，存在则优先使用")
     args = ap.parse_args()
 
     try:
@@ -212,6 +214,17 @@ def main() -> int:
     except ValueError as exc:
         log(f"解析失败：{exc}")
         return EXIT_ERR
+
+    # main.py 每次运行会 renewal 并写回最新 cookie；compose 里那份可能已经过期，
+    # 所以这里优先用状态文件里的值，避免拿旧 skey 去续期
+    if args.state and os.path.exists(args.state):
+        try:
+            state = json.loads(Path(args.state).read_text(encoding="utf-8"))
+            if isinstance(state, dict) and state.get("wr_skey"):
+                cookies.update({k: v for k, v in state.items() if isinstance(v, str) and v})
+                log("已读取 main.py 写回的最新 cookie 状态")
+        except Exception as exc:
+            log(f"读取 cookie 状态失败，忽略：{exc}")
 
     # 仓库是公开的，Actions 日志也公开，所以这里只输出极少量信息，绝不打印完整 cookie
     old_skey = cookies.get("wr_skey", "")
@@ -237,6 +250,11 @@ def main() -> int:
             return EXIT_ERR
 
     new_curl = build_curl(headers, cookies, body_raw)
+    if args.state:
+        try:
+            Path(args.state).write_text(json.dumps(cookies, ensure_ascii=False), encoding="utf-8")
+        except Exception as exc:
+            log(f"写回 cookie 状态失败：{exc}")
     if args.print_only:
         print(new_curl)
     else:

@@ -168,3 +168,8 @@ GitHub Actions 的 schedule 会被静默停用（见上），所以日常运行�
   `docker exec -d wxread sh -c 'python main.py >> /proc/1/fd/1 2>&1'`，否则看门狗下一轮认不到，
   会重复补跑。
 - 补跑是安全的：`main.py` 配了 `DAILY_TARGET_MINUTES` + `WEREAD_API_KEY`，今日已达标会直接跳过。
+- **`main.py` 会把最新 cookie 写回 `/app/state/cookie.json`**（compose 挂载 `/opt/wxread/state`），
+  `refresh-curl.sh` 续期时优先读它。否则 compose 里的 `wr_skey` 会被 `main.py` 每次启动的
+  renewal 轮换掉，03:30 的续期脚本拿着旧值必然失败（2026-12-18 就是这样把登录态拖死的）。
+- 看门狗判断"今天成功"用 `定时阅读任务执行成功` / `阅读脚本已完成`，不能只看"是否启动"——
+  否则任务启动后失败也会被当成正常。
