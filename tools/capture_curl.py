@@ -145,7 +145,8 @@ async def run(args) -> int:
         }
         cookies = await context.cookies("https://weread.qq.com")
         cookie_str = "; ".join(f"{c['name']}={c['value']}" for c in cookies)
-        body = req.postdata or "{}"
+        # 不同 Playwright 版本属性名不同：新版是 post_data，旧版是 postdata
+        body = getattr(req, "post_data", None) or getattr(req, "postdata", None) or "{}"
 
         curl = build_curl(headers, cookie_str, body)
         Path(args.out).write_text(curl, encoding="utf-8", newline="\n")
